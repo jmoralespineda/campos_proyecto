@@ -1,0 +1,33 @@
+
+name: Publicar firmware ESP32-C6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      - name: Compilar y unir firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: release-v6.0
+          target: esp32c6
+          path: .
+          command: idf.py build && idf.py merge-bin -o build/firmware-completo-esp32c6.bin
+
+      - name: Publicar firmware en GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: prueba-esp32c6-${{ github.run_number }}
+          name: Firmware ESP32-C6 prueba ${{ github.run_number }}
+          files: build/firmware-completo-esp32c6.bin
+          fail_on_unmatched_files: true
+          prerelease: true
