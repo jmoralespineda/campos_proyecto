@@ -21,7 +21,7 @@ jobs:
           esp_idf_version: release-v6.0
           target: esp32c6
           path: .
-          command: idf.py build && idf.py merge-bin -o build/firmware-completo-esp32c6.bin
+          command: idf.py build && idf.py merge-bin -o firmware-completo-esp32c6.bin
 
       - name: Publicar firmware en GitHub Releases
         uses: softprops/action-gh-release@v3
