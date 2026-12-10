@@ -1,0 +1,107 @@
+name: Validar modelo de capacitancia
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar-modelo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Confirmar arquitectura original
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          main = Path('main/main.c').read_text(encoding='utf-8')
+          model = Path('main/modelo_capacitancia.h').read_text(encoding='utf-8')
+          for archivo in ('main/oled_ssd1306.c', 'main/oled_ssd1306.h',
+                          'main/modelo_capacitancia.c', 'main/CMakeLists.txt'):
+              assert Path(archivo).is_file(), f'Falta archivo: {archivo}'
+          asignaciones = {
+              'OLED_SDA_GPIO': 'GPIO_NUM_6',
+              'OLED_SCL_GPIO': 'GPIO_NUM_7',
+              'PULSE_INPUT_GPIO': 'GPIO_NUM_2',
+              'TEST_OSC_GPIO': 'GPIO_NUM_3',
+          }
+          for nombre, esperado in asignaciones.items():
+              patron = rf'^\s*#define\s+{nombre}\s+{esperado}\b'
+              assert re.search(patron, main, flags=re.M), f'Pin cambiado: {nombre}'
+          assert re.search(r'^\s*#define\s+RA_NOMINAL_OHM\s+200000\.0\b', model, re.M)
+          assert re.search(r'^\s*#define\s+RB_NOMINAL_OHM\s+300000\.0\b', model, re.M)
+          assert 'driver/pulse_cnt.h' in main and 'oled_ssd1306.h' in main
+          print('OK: ESP32-C6, PCNT, OLED y pines sin cambios.')
+          PY
+
+      - name: Compilar solo el modelo matematico con GCC
+        shell: bash
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared \
+            -Imain main/modelo_capacitancia.c -lm -o /tmp/libmodelo_cafe.so
+
+      - name: Ejecutar pruebas matematicas
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import ctypes as ct
+          import math
+
+          lib = ct.CDLL('/tmp/libmodelo_cafe.so')
+          lib.cafe_frecuencia_hz.argtypes = [ct.c_uint32, ct.c_int64]
+          lib.cafe_frecuencia_hz.restype = ct.c_double
+          lib.cafe_capacitancia_equivalente_pf.argtypes = [ct.c_double]
+          lib.cafe_capacitancia_equivalente_pf.restype = ct.c_double
+          lib.cafe_frecuencia_ideal_hz.argtypes = [ct.c_double]
+          lib.cafe_frecuencia_ideal_hz.restype = ct.c_double
+          lib.cafe_delta_capacitancia_pf.argtypes = [ct.c_double, ct.c_double]
+          lib.cafe_delta_capacitancia_pf.restype = ct.c_double
+
+          def cercano(nombre, valor, esperado, tolerancia):
+              assert math.isfinite(valor), f'{nombre}: valor no finito'
+              assert abs(valor-esperado) <= tolerancia, (
+                  f'{nombre}: se obtuvo {valor}, se esperaba {esperado} +/- {tolerancia}')
+              print(f'OK {nombre}: {valor:.6f}')
+
+          fi = lib.cafe_frecuencia_ideal_hz
+          cp = lib.cafe_capacitancia_equivalente_pf
+          fr = lib.cafe_frecuencia_hz
+          dc = lib.cafe_delta_capacitancia_pf
+
+          # Valores ideales del LMC555: RA=200k, RB=300k, sin parasitos.
+          cercano('20 pF -> frecuencia', fi(20.0), 90168.44, 1.0)
+          cercano('100 pF -> frecuencia', fi(100.0), 18033.69, 0.5)
+          cercano('200 pF -> frecuencia', fi(200.0), 9016.84, 0.2)
+          cercano('10 nF -> frecuencia', fi(10000.0), 180.33688, 0.01)
+          cercano('Inversion C(f)', cp(fi(53.0)), 53.0, 1e-9)
+          cercano('180 pulsos/1 s', fr(180, 1000000), 180.0, 1e-12)
+          cercano('9000 pulsos/100 ms', fr(9000, 100000), 90000.0, 1e-12)
+
+          # Simulacion numerica de 10 ventanas; no sustituye al PCNT real.
+          ventanas_pulsos = [902,901,902,901,902,901,902,901,902,901]
+          ventanas_us = [10000] * 10
+          cercano('10 ventanas de 10 ms', fr(sum(ventanas_pulsos), sum(ventanas_us)),
+                  90150.0, 1e-12)
+          cercano('100 ms para 20 pF', cp(fr(9017, 100000)), 20.0, 0.01)
+          cercano('100 ms para 200 pF', cp(fr(902, 100000)), 200.0, 0.1)
+          cercano('Cambio vacia/muestra', dc(fi(22.0), fi(52.0)), 30.0, 1e-9)
+          cercano('Cambio inverso', dc(fi(52.0), fi(22.0)), -30.0, 1e-9)
+          cercano('Sin pulsos', fr(0, 100000), 0.0, 0.0)
+
+          # Entradas no fisicas: deben rechazarse, no inventarse lecturas.
+          assert math.isnan(cp(0.0))
+          assert math.isnan(cp(float('nan')))
+          assert math.isnan(cp(-1.0))
+          assert math.isnan(fi(0.0))
+          assert math.isnan(fr(180, 0))
+          assert math.isnan(dc(0.0, fi(52.0)))
+          print('OK: 19 verificaciones. Modelo matematico validado en escritorio.')
+          print('NOTA: no es una prueba de PCNT, OLED, LMC555 ni humedad real.')
+          PY
