@@ -1,0 +1,58 @@
+name: Compilar tres modos ESP32-C6
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'main/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/validar_tres_modos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar-modos:
+    name: Verificar modo ${{ matrix.modo }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        modo: [0, 1, 2]
+
+    steps:
+      - name: Obtener codigo
+        uses: actions/checkout@v4
+
+      - name: Seleccionar modo solo para esta compilacion
+        shell: bash
+        env:
+          MODO: ${{ matrix.modo }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          archivo = Path('main/main.c')
+          original = archivo.read_text(encoding='utf-8')
+          patron = r'(?m)^(#define\s+MODO_OPERACION\s+)[012](\s*)$'
+          nuevo, coincidencias = re.subn(
+              patron,
+              lambda match: f'{match.group(1)}{os.environ["MODO"]}{match.group(2)}',
+              original,
+          )
+          if coincidencias != 1:
+              raise SystemExit('ERROR: no se encontro una unica definicion de MODO_OPERACION')
+          archivo.write_text(nuevo, encoding='utf-8')
+          print(f'Modo compilado para verificacion: {os.environ["MODO"]}')
+          print('El cambio es temporal y NO se guarda en GitHub.')
+          PY
+
+      - name: Compilar firmware ESP32-C6
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: release-v6.0
+          target: esp32c6
+          path: .
